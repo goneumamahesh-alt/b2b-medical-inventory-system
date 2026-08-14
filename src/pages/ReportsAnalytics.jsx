@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useContext } from 'react';
-import { RefreshCw, FileText, Download, BarChart2, Calendar, Clipboard, ShieldAlert, CheckCircle, Bell } from 'lucide-react';
+import { RefreshCw, FileText, Download, BarChart2, Calendar, Clipboard, ShieldAlert, CheckCircle, Bell, Sparkles, XCircle } from 'lucide-react';
 import { AppContext } from '../App';
 import { db } from '../services/supabase';
 import { jsPDF } from 'jspdf';
+import Modal from '../components/Modal';
 
 export default function ReportsAnalytics() {
   const { showToast } = useContext(AppContext);
@@ -18,12 +19,21 @@ export default function ReportsAnalytics() {
   const [dispatchOrders, setDispatchOrders] = useState([]);
   const [notifications, setNotifications] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
+  const [batches, setBatches] = useState([]);
 
-  // Active Tab: 'analytics', 'expiry', 'audit', 'export'
+  // Active Tab: 'analytics', 'expiry', 'audit', 'export', 'ai-forecasting'
   const [activeTab, setActiveTab] = useState('analytics');
 
   // Export State
   const [reportType, setReportType] = useState('inventory'); // 'inventory', 'transactions', 'expiry', 'suppliers', 'customers'
+
+  // AI Reorder PO Modal state
+  const [showAiPoModal, setShowAiPoModal] = useState(false);
+  const [aiPoProduct, setAiPoProduct] = useState(null);
+  const [aiPoQty, setAiPoQty] = useState('');
+  const [aiPoSupplierId, setAiPoSupplierId] = useState('');
+  const [aiPoCost, setAiPoCost] = useState('');
+  const [aiPoNotes, setAiPoNotes] = useState('');
   
   useEffect(() => {
     fetchData();
@@ -32,15 +42,18 @@ export default function ReportsAnalytics() {
   const fetchData = async () => {
     try {
       setLoading(true);
-      const prods = await db.getProducts();
-      const inv = await db.getInventory();
-      const txs = await db.getTransactions();
-      const supps = await db.getSuppliers();
-      const custs = await db.getCustomers();
-      const pos = await db.getPurchaseOrders();
-      const dos = await db.getDispatchOrders();
-      const notifs = await db.getNotifications();
-      const audits = await db.getAuditLogs();
+      const [prods, inv, txs, supps, custs, pos, dos, notifs, audits, bts] = await Promise.all([
+        db.getProducts(),
+        db.getInventory(),
+        db.getTransactions(),
+        db.getSuppliers(),
+        db.getCustomers(),
+        db.getPurchaseOrders(),
+        db.getDispatchOrders(),
+        db.getNotifications(),
+        db.getAuditLogs(),
+        db.getAllBatches()
+      ]);
 
       setProducts(prods);
       setInventory(inv);
@@ -51,6 +64,7 @@ export default function ReportsAnalytics() {
       setDispatchOrders(dos);
       setNotifications(notifs);
       setAuditLogs(audits);
+      setBatches(bts);
     } catch (err) {
       showToast('Analytics fetch error: ' + err.message, 'danger');
     } finally {
@@ -85,24 +99,116 @@ export default function ReportsAnalytics() {
     return Math.ceil(diffTime / (1000 * 60 * 60 * 24));
   };
 
-  const expiredProducts = products.filter(p => getExpiryDaysRemaining(p.expiry_date) <= 0);
-  const expiring30 = products.filter(p => {
-    const days = getExpiryDaysRemaining(p.expiry_date);
-    return days > 0 && days <= 30;
+  const calculateAiInsights = () => {
+    const stockOutTx = transactions.filter(t => t.transaction_type === 'STOCK OUT');
+    
+    return products.map(p => {
+      const invItem = inventory.find(i => i.product_id === p.id);
+      const currentStock = invItem ? invItem.current_stock : 0;
+      const minStock = invItem ? invItem.minimum_stock : 10;
+      
+      const thirtyDaysAgo = new Date();
+      thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+      
+      const productTxs = stockOutTx.filter(t => 
+        t.product_id === p.id && 
+        new Date(t.timestamp || t.created_at) >= thirtyDaysAgo
+      );
+      
+      const totalOutQty = productTxs.reduce((sum, t) => sum + Math.abs(t.quantity), 0);
+      const dailyVelocity = totalOutQty / 30;
+      const daysRemaining = dailyVelocity > 0 ? (currentStock / dailyVelocity) : 9999;
+      
+      const leadTimeDays = 7;
+      const reorderPoint = (dailyVelocity * leadTimeDays) + minStock;
+      const targetStockLevel = (dailyVelocity * 30) + minStock;
+      const recommendedQty = Math.max(0, Math.ceil(targetStockLevel - currentStock));
+      
+      let priority = 'LOW';
+      if (daysRemaining <= 7) priority = 'CRITICAL';
+      else if (daysRemaining <= 15) priority = 'MEDIUM';
+      
+      let stdDev = 0.0;
+      if (productTxs.length > 1) {
+        const mean = totalOutQty / productTxs.length;
+        const variance = productTxs.reduce((sum, t) => sum + Math.pow(t.quantity - mean, 2), 0) / (productTxs.length - 1);
+        stdDev = Math.sqrt(variance);
+      }
+
+      return {
+        product: p,
+        currentStock,
+        minStock,
+        dailyVelocity,
+        daysRemaining,
+        stdDev,
+        reorderPoint,
+        recommendedQty,
+        priority
+      };
+    });
+  };
+
+  const handleOpenAiPoModal = (insight) => {
+    setAiPoProduct(insight.product);
+    setAiPoQty(insight.recommendedQty);
+    setAiPoSupplierId('');
+    setAiPoCost(insight.product.purchase_price || '');
+    setAiPoNotes(`AI Automated Reorder: cover safety limit & 30d usage velocity.`);
+    setShowAiPoModal(true);
+  };
+
+  const handleAiPoSubmit = async (e) => {
+    e.preventDefault();
+    try {
+      if (!aiPoSupplierId) {
+        showToast('Select a supplier to dispatch this purchase order.', 'danger');
+        return;
+      }
+      if (!aiPoQty || parseInt(aiPoQty) <= 0) {
+        showToast('Valid reorder quantity is required.', 'danger');
+        return;
+      }
+
+      const poData = {
+        supplier_id: aiPoSupplierId,
+        notes: aiPoNotes.trim(),
+        status: 'DRAFT'
+      };
+
+      const poItem = {
+        productId: aiPoProduct.id,
+        quantityOrdered: parseInt(aiPoQty),
+        unitPrice: parseFloat(aiPoCost || 0)
+      };
+
+      await db.createPurchaseOrder(poData, [poItem]);
+      showToast(`AI Procurement Draft PO created successfully.`, 'success');
+      setShowAiPoModal(false);
+      fetchData();
+    } catch (err) {
+      showToast('Procurement generation failed: ' + err.message, 'danger');
+    }
+  };
+
+  const expiredProducts = batches.filter(b => b.quantity > 0 && getExpiryDaysRemaining(b.expiry_date) <= 0);
+  const expiring30 = batches.filter(b => {
+    const days = getExpiryDaysRemaining(b.expiry_date);
+    return b.quantity > 0 && days > 0 && days <= 30;
   });
-  const expiring60 = products.filter(p => {
-    const days = getExpiryDaysRemaining(p.expiry_date);
-    return days > 30 && days <= 60;
+  const expiring60 = batches.filter(b => {
+    const days = getExpiryDaysRemaining(b.expiry_date);
+    return b.quantity > 0 && days > 30 && days <= 60;
   });
-  const expiring90 = products.filter(p => {
-    const days = getExpiryDaysRemaining(p.expiry_date);
-    return days > 60 && days <= 90;
+  const expiring90 = batches.filter(b => {
+    const days = getExpiryDaysRemaining(b.expiry_date);
+    return b.quantity > 0 && days > 60 && days <= 90;
   });
 
   // Analytics Computations
-  const totalInventoryValue = inventory.reduce((acc, item) => {
-    const cost = item.products?.purchase_price || 0;
-    return acc + (cost * item.current_stock);
+  const totalInventoryValue = batches.reduce((acc, b) => {
+    const cost = parseFloat(b.purchase_price || 0);
+    return acc + (cost * b.quantity);
   }, 0);
 
   // Category wise stock counts
@@ -179,28 +285,32 @@ export default function ReportsAnalytics() {
 
       switch (reportType) {
         case 'inventory':
-          title = 'Current Stock Inventory Audit';
+          title = 'Current Stock Inventory & Valuation Report';
           filename = `inventory_valuation_${Date.now()}.csv`;
-          headers = ['SKU', 'Product Name', 'Current Stock', 'Min Safety Limit', 'Location', 'Valuation'];
-          rows = inventory.map(i => [
-            i.products?.sku || '--',
-            i.products?.product_name || '--',
-            i.current_stock,
-            i.minimum_stock,
-            i.warehouse_location || 'Main',
-            `$${(i.current_stock * (i.products?.purchase_price || 0)).toFixed(2)}`
+          headers = ['SKU', 'Product Name', 'Batch No', 'Warehouse', 'Expiry Date', 'Available Stock', 'Purchase Cost', 'Valuation'];
+          rows = batches.filter(b => b.quantity > 0).map(b => [
+            b.products?.sku || '--',
+            b.products?.product_name || '--',
+            b.batch_number || '--',
+            b.warehouses?.warehouse_name || 'Legacy Stock Location',
+            b.expiry_date || '--',
+            b.quantity,
+            `$${parseFloat(b.purchase_price || 0).toFixed(2)}`,
+            `$${(b.quantity * parseFloat(b.purchase_price || 0)).toFixed(2)}`
           ]);
           break;
 
         case 'transactions':
           title = 'Stock Operations Transaction History';
           filename = `stock_movements_${Date.now()}.csv`;
-          headers = ['Timestamp', 'SKU', 'Type', 'Quantity', 'Reference Notes'];
+          headers = ['Timestamp', 'Product Name', 'SKU', 'Type', 'Quantity', 'Batch Number', 'Reference Notes'];
           rows = transactions.map(t => [
-            new Date(t.timestamp).toLocaleDateString(),
+            new Date(t.timestamp || t.created_at).toLocaleDateString(),
+            t.products?.product_name || '--',
             t.products?.sku || '--',
             t.transaction_type,
             t.quantity,
+            t.batch_number || '--',
             t.notes || ''
           ]);
           break;
@@ -208,17 +318,17 @@ export default function ReportsAnalytics() {
         case 'expiry':
           title = 'Medical Batches Expiry Risk Audit';
           filename = `batch_expiry_report_${Date.now()}.csv`;
-          headers = ['SKU', 'Product Name', 'Batch No', 'Expiry Date', 'Days Left', 'Stock'];
-          rows = products.map(p => {
-            const stock = inventory.find(i => i.product_id === p.id)?.current_stock || 0;
-            const days = getExpiryDaysRemaining(p.expiry_date);
+          headers = ['SKU', 'Product Name', 'Batch Number', 'Warehouse', 'Expiry Date', 'Days Left', 'Stock Qty'];
+          rows = batches.filter(b => b.quantity > 0).map(b => {
+            const days = getExpiryDaysRemaining(b.expiry_date);
             return [
-              p.sku,
-              p.product_name,
-              p.batch_number || 'N/A',
-              p.expiry_date || 'N/A',
-              days === 9999 ? 'N/A' : days <= 0 ? 'EXPIRED' : days,
-              stock
+              b.products?.sku || '--',
+              b.products?.product_name || '--',
+              b.batch_number || '--',
+              b.warehouses?.warehouse_name || 'Legacy Stock Location',
+              b.expiry_date || '--',
+              days <= 0 ? 'EXPIRED' : `${days} days`,
+              b.quantity
             ];
           });
           break;
@@ -226,15 +336,19 @@ export default function ReportsAnalytics() {
         case 'suppliers':
           title = 'B2B Suppliers Purchases Ledger';
           filename = `suppliers_purchases_${Date.now()}.csv`;
-          headers = ['Supplier Name', 'Contact Person', 'GST No', 'Address', 'Total POs'];
+          headers = ['Supplier Name', 'Contact Person', 'GST No', 'Total POs Value', 'Pending POs', 'Received POs'];
           rows = suppliers.map(s => {
-            const poCount = purchaseOrders.filter(po => po.supplier_id === s.id).length;
+            const poList = purchaseOrders.filter(po => po.supplier_id === s.id);
+            const totalVal = poList.reduce((acc, po) => acc + (po.purchase_order_items?.reduce((sum, it) => sum + (parseFloat(it.unit_price) * it.quantity_ordered), 0) || 0), 0);
+            const pending = poList.filter(po => po.status !== 'RECEIVED' && po.status !== 'CANCELLED').length;
+            const received = poList.filter(po => po.status === 'RECEIVED').length;
             return [
               s.supplier_name,
               s.contact_person || 'N/A',
               s.gst_number || 'N/A',
-              s.address || 'N/A',
-              poCount
+              `$${totalVal.toFixed(2)}`,
+              pending,
+              received
             ];
           });
           break;
@@ -242,16 +356,19 @@ export default function ReportsAnalytics() {
         case 'customers':
           title = 'B2B Clients Dispatch Billing Log';
           filename = `clients_dispatch_${Date.now()}.csv`;
-          headers = ['Customer Name', 'Contact Person', 'Email', 'Total Invoices', 'Shipped Orders'];
+          headers = ['Customer Name', 'Contact Person', 'Email', 'Total Billing Value', 'Pending Orders', 'Shipped Orders'];
           rows = customers.map(c => {
-            const clientOrders = dispatchOrders.filter(doOrder => doOrder.customer_id === c.id);
-            const shippedCount = clientOrders.filter(o => o.status === 'DISPATCHED').length;
+            const doList = dispatchOrders.filter(o => o.customer_id === c.id);
+            const totalVal = doList.reduce((acc, o) => acc + (o.dispatch_order_items?.reduce((sum, it) => sum + (parseFloat(it.unit_price) * it.quantity_dispatched), 0) || 0), 0);
+            const pending = doList.filter(o => o.status !== 'DISPATCHED' && o.status !== 'CANCELLED').length;
+            const shipped = doList.filter(o => o.status === 'DISPATCHED').length;
             return [
               c.customer_name,
               c.contact_person || 'N/A',
               c.email || 'N/A',
-              clientOrders.length,
-              shippedCount
+              `$${totalVal.toFixed(2)}`,
+              pending,
+              shipped
             ];
           });
           break;
@@ -340,6 +457,22 @@ export default function ReportsAnalytics() {
         >
           <Download size={16} style={{ marginRight: '6px', display: 'inline', verticalAlign: 'text-bottom' }} />
           Exporters & PDF Forms
+        </button>
+        <button
+          onClick={() => setActiveTab('ai-forecasting')}
+          style={{
+            background: 'none',
+            border: 'none',
+            fontSize: '14px',
+            fontWeight: '600',
+            color: activeTab === 'ai-forecasting' ? 'var(--accent-primary)' : 'var(--text-secondary)',
+            borderBottom: activeTab === 'ai-forecasting' ? '2px solid var(--accent-primary)' : 'none',
+            paddingBottom: '10px',
+            cursor: 'pointer'
+          }}
+        >
+          <Sparkles size={16} style={{ marginRight: '6px', display: 'inline', verticalAlign: 'text-bottom' }} />
+          AI Forecasts & Smart Reorders
         </button>
       </div>
 
@@ -607,11 +740,245 @@ export default function ReportsAnalytics() {
                   Download PDF Report Document
                 </button>
               </div>
+            </div>
+          )}
+
+          {/* TAB 5: AI FORECASTING & SMART REORDERS */}
+          {activeTab === 'ai-forecasting' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+              
+              {/* Top Summary Banner */}
+              <div style={{
+                padding: '20px',
+                backgroundColor: 'rgba(37, 99, 235, 0.03)',
+                border: '1px solid var(--border-color)',
+                borderRadius: 'var(--radius-md)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between'
+              }}>
+                <div>
+                  <h3 style={{ fontSize: '15px', fontWeight: '700', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Sparkles size={16} color="var(--accent-primary)" />
+                    Predictive Demand Procurement Recommendations
+                  </h3>
+                  <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px', marginBottom: 0 }}>
+                    AI analyzes stock out patterns of the last 30 days, calculates daily usage velocity, statistical standard deviation, and forecasts runout intervals.
+                  </p>
+                </div>
+              </div>
+
+              {/* Smart Procurement Recommendations List */}
+              <div className="card" style={{ padding: '24px' }}>
+                <h4 style={{ fontSize: '14px', fontWeight: '700', marginBottom: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>AI Generated Smart Procurement Recommendations</span>
+                  <span style={{ fontSize: '11px', fontWeight: '400', color: 'var(--text-muted)' }}>Target: 30 days of coverage + Safety Stock</span>
+                </h4>
+                
+                {(() => {
+                  const insights = calculateAiInsights();
+                  const recommendations = insights.filter(ins => ins.currentStock <= ins.reorderPoint && ins.recommendedQty > 0);
+                  
+                  if (recommendations.length === 0) {
+                    return (
+                      <div style={{ padding: '20px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '12px' }}>
+                        🎉 Excellent! All products have healthy stock levels. No procurement recommendations needed today.
+                      </div>
+                    );
+                  }
+                  
+                  return (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '16px', marginTop: '12px' }}>
+                      {recommendations.map(rec => (
+                        <div key={rec.product.id} style={{
+                          border: '1px solid var(--border-color)',
+                          borderRadius: 'var(--radius-md)',
+                          padding: '16px',
+                          backgroundColor: '#ffffff',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '12px',
+                          boxShadow: 'var(--shadow-sm)'
+                        }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start' }}>
+                            <div>
+                              <h5 style={{ fontSize: '13px', fontWeight: '700', margin: 0 }}>{rec.product.product_name}</h5>
+                              <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'monospace' }}>SKU: {rec.product.sku}</span>
+                            </div>
+                            <span className={
+                              rec.priority === 'CRITICAL' ? 'badge badge-danger' : 
+                              rec.priority === 'MEDIUM' ? 'badge badge-warning' : 'badge'
+                            }>
+                              {rec.priority}
+                            </span>
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', fontSize: '12px', borderTop: '1px solid #f3f4f6', borderBottom: '1px solid #f3f4f6', padding: '10px 0' }}>
+                            <div>Stock Remaining: <strong style={{ color: rec.currentStock === 0 ? 'var(--accent-danger)' : 'var(--text-primary)' }}>{rec.currentStock}</strong></div>
+                            <div>Daily Velocity: <strong>{rec.dailyVelocity.toFixed(1)} units/day</strong></div>
+                            <div>Runout Estimate: <strong style={{ color: rec.daysRemaining <= 7 ? 'var(--accent-danger)' : 'var(--text-primary)' }}>
+                              {rec.daysRemaining === 9999 ? 'No usage' : `${rec.daysRemaining.toFixed(0)} days`}
+                            </strong></div>
+                            <div>Reorder Trigger: <strong>{rec.reorderPoint.toFixed(0)} units</strong></div>
+                          </div>
+
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                              Recommend: <strong style={{ fontSize: '13px', color: 'var(--accent-primary)' }}>{rec.recommendedQty} units</strong>
+                            </div>
+                            <button
+                              className="btn btn-primary"
+                              style={{ padding: '6px 12px', fontSize: '11px' }}
+                              onClick={() => handleOpenAiPoModal(rec)}
+                            >
+                              <Plus size={11} style={{ marginRight: '3px' }} />
+                              Create PO Draft
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {/* Demand Forecasting Table */}
+              <div className="card" style={{ padding: '24px' }}>
+                <h4 style={{ fontSize: '14px', fontWeight: '700', marginBottom: '12px' }}>AI Demand Forecasting Ledger</h4>
+                <div className="table-container" style={{ margin: 0 }}>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Product Name</th>
+                        <th>SKU</th>
+                        <th>Current Stock</th>
+                        <th>Velocity (Qty/Day)</th>
+                        <th>Variability (Std Dev)</th>
+                        <th>Optimal Reorder Pt</th>
+                        <th>Safety Stock Limit</th>
+                        <th>Forecast Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {calculateAiInsights().map(rec => {
+                        const days = rec.daysRemaining;
+                        let statusText = 'Healthy';
+                        let badgeClass = 'badge badge-success';
+                        
+                        if (days <= 7) {
+                          statusText = 'Critical Runout';
+                          badgeClass = 'badge badge-danger';
+                        } else if (days <= 20) {
+                          statusText = 'Reorder Level';
+                          badgeClass = 'badge badge-warning';
+                        }
+                        
+                        return (
+                          <tr key={rec.product.id}>
+                            <td style={{ fontWeight: '600' }}>{rec.product.product_name}</td>
+                            <td style={{ fontFamily: 'monospace', fontSize: '12px' }}>{rec.product.sku}</td>
+                            <td style={{ fontWeight: '600' }}>{rec.currentStock}</td>
+                            <td>{rec.dailyVelocity.toFixed(2)}</td>
+                            <td>± {rec.stdDev.toFixed(2)}</td>
+                            <td>{rec.reorderPoint.toFixed(0)} units</td>
+                            <td>{rec.minStock} units</td>
+                            <td>
+                              <span className={badgeClass}>{statusText}</span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
 
             </div>
           )}
 
         </div>
+      )}
+
+      {/* Smart AI PO Creator Modal */}
+      {showAiPoModal && aiPoProduct && (
+        <Modal
+          title={`Generate AI Purchase Order: ${aiPoProduct.product_name}`}
+          onClose={() => setShowAiPoModal(false)}
+          maxWidth="500px"
+        >
+          <form onSubmit={handleAiPoSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div className="form-group">
+              <label className="form-label">Product Name</label>
+              <input
+                type="text"
+                className="form-input"
+                value={`${aiPoProduct.product_name} (${aiPoProduct.sku})`}
+                disabled
+              />
+            </div>
+
+            <div className="form-group">
+              <label className="form-label" htmlFor="ai_supplier">Assign Supplier *</label>
+              <select
+                id="ai_supplier"
+                className="form-input"
+                value={aiPoSupplierId}
+                onChange={(e) => setAiPoSupplierId(e.target.value)}
+                required
+              >
+                <option value="">-- Choose Supplier --</option>
+                {suppliers.map(s => (
+                  <option key={s.id} value={s.id}>{s.supplier_name}</option>
+                ))}
+              </select>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+              <div className="form-group">
+                <label className="form-label" htmlFor="ai_qty">Reorder Qty *</label>
+                <input
+                  type="number"
+                  id="ai_qty"
+                  className="form-input"
+                  value={aiPoQty}
+                  onChange={(e) => setAiPoQty(e.target.value)}
+                  min="1"
+                  required
+                />
+              </div>
+
+              <div className="form-group">
+                <label className="form-label" htmlFor="ai_cost">Est. Unit Price ($)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  id="ai_cost"
+                  className="form-input"
+                  value={aiPoCost}
+                  onChange={(e) => setAiPoCost(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label" htmlFor="ai_notes">Order notes</label>
+              <textarea
+                id="ai_notes"
+                className="form-input"
+                rows="2"
+                style={{ resize: 'none' }}
+                value={aiPoNotes}
+                onChange={(e) => setAiPoNotes(e.target.value)}
+              />
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '12px' }}>
+              <button type="button" className="btn" onClick={() => setShowAiPoModal(false)}>Cancel</button>
+              <button type="submit" className="btn btn-primary">Generate Purchase Order</button>
+            </div>
+          </form>
+        </Modal>
       )}
 
     </div>

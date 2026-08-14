@@ -16,7 +16,7 @@ import { db } from '../services/supabase';
 import SvgChart from '../components/SvgChart';
 
 export default function Dashboard() {
-  const { showToast } = useContext(AppContext);
+  const { showToast, setActiveTab } = useContext(AppContext);
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState({
     totalProducts: 0,
@@ -29,6 +29,7 @@ export default function Dashboard() {
   const [recentTx, setRecentTx] = useState([]);
   const [pendingPOs, setPendingPOs] = useState([]);
   const [chartData, setChartData] = useState([]);
+  const [warehouseStock, setWarehouseStock] = useState([]);
 
   useEffect(() => {
     fetchDashboardData();
@@ -37,11 +38,13 @@ export default function Dashboard() {
   const fetchDashboardData = async () => {
     try {
       setLoading(true);
-      const [products, inventory, transactions, pos] = await Promise.all([
+      const [products, inventory, transactions, pos, whs, bts] = await Promise.all([
         db.getProducts(),
         db.getInventory(),
         db.getTransactions(),
-        db.getPurchaseOrders()
+        db.getPurchaseOrders(),
+        db.getWarehouses(),
+        db.getAllBatches()
       ]);
 
       // 1. Calculate General Stats
@@ -77,6 +80,20 @@ export default function Dashboard() {
       });
 
       setPendingPOs(activePending);
+
+      // Compile Warehouse Stock Summary
+      const whStockSummary = whs.map(wh => {
+        const qty = bts
+          .filter(b => b.warehouse_id === wh.id)
+          .reduce((sum, b) => sum + b.quantity, 0);
+        return {
+          id: wh.id,
+          name: wh.warehouse_name,
+          city: wh.city || 'Regional Depot',
+          qty
+        };
+      });
+      setWarehouseStock(whStockSummary);
 
       // 2. Take recent transactions
       setRecentTx(transactions.slice(0, 5));
@@ -275,45 +292,89 @@ export default function Dashboard() {
 
       </div>
 
-      {/* Pending procurements grid (Full Width Bottom row) */}
-      <div className="card" style={{ padding: '24px' }}>
-        <h3 style={{ fontSize: '15px', fontWeight: '700', marginBottom: '16px' }}>Pending Purchase Contract Audits</h3>
-        <div className="table-container">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Order Ref</th>
-                <th>Supplier Name</th>
-                <th>Status</th>
-                <th>Date Drafted</th>
-                <th>Line Items</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pendingPOs.length === 0 ? (
+      {/* Pending audits & Warehouse Location summaries grid */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 340px', gap: '24px', alignItems: 'stretch' }}>
+        
+        {/* Left Side: Pending Purchases */}
+        <div className="card" style={{ padding: '24px', display: 'flex', flexDirection: 'column' }}>
+          <h3 style={{ fontSize: '15px', fontWeight: '700', marginBottom: '16px' }}>Pending Purchase Contract Audits</h3>
+          <div className="table-container" style={{ margin: 0, flexGrow: 1 }}>
+            <table className="data-table">
+              <thead>
                 <tr>
-                  <td colSpan="5" style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '16px', fontSize: '12px' }}>
-                    No pending supplier procurements.
-                  </td>
+                  <th>Order Ref</th>
+                  <th>Supplier Name</th>
+                  <th>Status</th>
+                  <th>Date Drafted</th>
+                  <th>Line Items</th>
                 </tr>
-              ) : (
-                pendingPOs.map((po) => (
-                  <tr key={po.id}>
-                    <td style={{ fontFamily: 'monospace', fontWeight: '600' }}>#{po.id.slice(0, 8).toUpperCase()}</td>
-                    <td>{po.suppliers?.supplier_name}</td>
-                    <td>
-                      <span className="badge badge-warning">{po.status}</span>
-                    </td>
-                    <td style={{ fontSize: '12px' }}>{new Date(po.order_date).toLocaleDateString()}</td>
-                    <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                      {po.purchase_order_items?.map(it => `${it.products?.sku} (x${it.quantity_ordered})`).join(', ')}
+              </thead>
+              <tbody>
+                {pendingPOs.length === 0 ? (
+                  <tr>
+                    <td colSpan="5" style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '16px', fontSize: '12px' }}>
+                      No pending supplier procurements.
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  pendingPOs.map((po) => (
+                    <tr key={po.id}>
+                      <td style={{ fontFamily: 'monospace', fontWeight: '600' }}>#{po.id.slice(0, 8).toUpperCase()}</td>
+                      <td>{po.suppliers?.supplier_name}</td>
+                      <td>
+                        <span className="badge badge-warning">{po.status}</span>
+                      </td>
+                      <td style={{ fontSize: '12px' }}>{new Date(po.order_date).toLocaleDateString()}</td>
+                      <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                        {po.purchase_order_items?.map(it => `${it.products?.sku} (x${it.quantity_ordered})`).join(', ')}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
+
+        {/* Right Side: Inventory by Warehouse list */}
+        <div className="card" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <h3 style={{ fontSize: '15px', fontWeight: '700' }}>Inventory by Warehouse</h3>
+            <button 
+              className="btn btn-primary" 
+              onClick={() => setActiveTab('warehouse-map')}
+              style={{ padding: '6px 12px', fontSize: '11px' }}
+            >
+              View on Map
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', flexGrow: 1, justifyContent: 'center' }}>
+            {warehouseStock.map(wh => (
+              <div 
+                key={wh.id} 
+                style={{ 
+                  display: 'flex', 
+                  justifyContent: 'space-between', 
+                  alignItems: 'center', 
+                  padding: '10px 14px', 
+                  border: '1px solid var(--border-color)', 
+                  borderRadius: 'var(--radius-sm)'
+                }}
+              >
+                <div style={{ fontSize: '12px', fontWeight: '600', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span style={{ color: 'var(--accent-primary)' }}>📍</span>
+                  {wh.name}
+                  <span style={{ fontSize: '9px', color: 'var(--text-muted)', fontWeight: 'normal' }}>({wh.city})</span>
+                </div>
+                <div style={{ fontSize: '13px', fontWeight: '700', color: 'var(--text-primary)' }}>
+                  {wh.qty.toLocaleString()} <span style={{ fontSize: '10px', fontWeight: '400', color: 'var(--text-muted)' }}>units</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
       </div>
 
     </div>

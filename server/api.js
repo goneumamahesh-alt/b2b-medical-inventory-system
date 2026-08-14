@@ -170,4 +170,69 @@ router.get('/setup/status', async (req, res) => {
   }
 });
 
+// 4. List Organizations (Public Endpoint for registration lookup)
+router.get('/organizations', async (req, res) => {
+  try {
+    const configPath = path.join(__dirname, '..', 'config.json');
+    if (!fs.existsSync(configPath)) {
+      return res.status(500).json({ error: 'Config file not found.' });
+    }
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    const { createClient } = require('@supabase/supabase-js');
+    const supabase = createClient(config.supabaseUrl, config.supabaseAnonKey);
+    
+    // Select public organizations list
+    const { data, error } = await supabase
+      .from('organizations')
+      .select('id, name, slug')
+      .order('name');
+      
+    if (error) throw error;
+    return res.json({ organizations: data || [] });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// 5. Admin Create User (Service Role authenticated endpoint)
+router.post('/admin/create-user', async (req, res) => {
+  const { email, password, role, orgId } = req.body;
+  if (!email || !password || !role || !orgId) {
+    return res.status(400).json({ error: 'Email, password, role, and organization ID are required.' });
+  }
+
+  try {
+    const configPath = path.join(__dirname, '..', 'config.json');
+    if (!fs.existsSync(configPath)) {
+      return res.status(500).json({ error: 'Config file not found.' });
+    }
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    const { createClient } = require('@supabase/supabase-js');
+    
+    // Create admin client with service role key to bypass RLS and perform auth creation
+    const supabase = createClient(config.supabaseUrl, config.supabaseServiceRoleKey, {
+      auth: {
+        autoRefreshToken: false,
+        persistSession: false
+      }
+    });
+
+    const { data, error } = await supabase.auth.admin.createUser({
+      email,
+      password,
+      email_confirm: true,
+      user_metadata: { role, org_id: orgId }
+    });
+
+    if (error) {
+      return res.status(400).json({ error: error.message });
+    }
+
+    return res.json({ user: data.user });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 module.exports = router;
+

@@ -192,6 +192,16 @@ export default function CustomersManagement() {
     }
   };
 
+  const handleUpdateDispatchStatus = async (doId, newStatus) => {
+    try {
+      await db.updateDispatchOrderStatus(doId, newStatus);
+      showToast(`Dispatch order status updated to ${newStatus}.`, 'success');
+      fetchData();
+    } catch (err) {
+      showToast('Error updating dispatch order: ' + err.message, 'danger');
+    }
+  };
+
   const handleShipDispatch = async (doId, invoiceNum) => {
     if (!window.confirm(`Ship dispatch order ${invoiceNum}? This will automatically process stock out and verify warehouse quantities.`)) return;
     try {
@@ -360,7 +370,11 @@ export default function CustomersManagement() {
                             <td style={{ fontWeight: '600', color: 'var(--accent-primary)' }}>{doOrder.invoice_number}</td>
                             <td style={{ fontSize: '12px' }}>{new Date(doOrder.dispatch_date).toLocaleDateString()}</td>
                             <td>
-                              <span className={`badge badge-${doOrder.status === 'DISPATCHED' ? 'success' : doOrder.status === 'PENDING' ? 'warning' : 'danger'}`}>
+                              <span className={
+                                doOrder.status === 'DISPATCHED' ? 'badge badge-success' :
+                                doOrder.status === 'RESERVED' ? 'badge badge-info' :
+                                doOrder.status === 'PENDING' ? 'badge badge-warning' : 'badge badge-danger'
+                              }>
                                 {doOrder.status}
                               </span>
                             </td>
@@ -374,32 +388,50 @@ export default function CustomersManagement() {
                             </td>
                             <td style={{ fontWeight: '600' }}>${totalVal.toFixed(2)}</td>
                             <td style={{ textAlign: 'right' }}>
-                              {doOrder.status === 'PENDING' && (
-                                <div style={{ display: 'inline-flex', gap: '8px' }}>
-                                  <button
-                                    className="btn btn-primary"
-                                    onClick={() => handleShipDispatch(doOrder.id, doOrder.invoice_number)}
-                                    style={{ padding: '4px 10px', fontSize: '11px', backgroundColor: 'var(--accent-success)', border: 'none' }}
-                                  >
-                                    <CheckCircle size={12} style={{ marginRight: '4px' }} />
-                                    Ship Out
-                                  </button>
-                                  <button
-                                    className="btn btn-danger"
-                                    onClick={() => handleCancelDispatch(doOrder.id)}
-                                    style={{ padding: '4px 10px', fontSize: '11px' }}
-                                  >
-                                    <XCircle size={12} style={{ marginRight: '4px' }} />
-                                    Cancel
-                                  </button>
-                                </div>
-                              )}
-                              {doOrder.status === 'DISPATCHED' && (
-                                <span style={{ fontSize: '11px', color: 'var(--accent-success)', fontWeight: '600' }}>Shipped</span>
-                              )}
-                              {doOrder.status === 'CANCELLED' && (
-                                <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Cancelled</span>
-                              )}
+                              <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
+                                {doOrder.status === 'PENDING' && (
+                                  <>
+                                    <button
+                                      className="btn btn-primary"
+                                      onClick={() => handleUpdateDispatchStatus(doOrder.id, 'RESERVED')}
+                                      style={{ padding: '4px 8px', fontSize: '11px', backgroundColor: 'var(--accent-info)', border: 'none' }}
+                                    >
+                                      Reserve Stock
+                                    </button>
+                                    <button
+                                      className="btn btn-danger"
+                                      onClick={() => handleCancelDispatch(doOrder.id)}
+                                      style={{ padding: '4px 8px', fontSize: '11px' }}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                )}
+                                {doOrder.status === 'RESERVED' && (
+                                  <>
+                                    <button
+                                      className="btn btn-primary"
+                                      onClick={() => handleShipDispatch(doOrder.id, doOrder.invoice_number)}
+                                      style={{ padding: '4px 8px', fontSize: '11px', backgroundColor: 'var(--accent-success)', border: 'none' }}
+                                    >
+                                      Ship & Dispatch
+                                    </button>
+                                    <button
+                                      className="btn btn-danger"
+                                      onClick={() => handleCancelDispatch(doOrder.id)}
+                                      style={{ padding: '4px 8px', fontSize: '11px' }}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                )}
+                                {doOrder.status === 'DISPATCHED' && (
+                                  <span style={{ fontSize: '11px', color: 'var(--accent-success)', fontWeight: '600' }}>Shipped</span>
+                                )}
+                                {doOrder.status === 'CANCELLED' && (
+                                  <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Cancelled</span>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );

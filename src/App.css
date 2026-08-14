@@ -292,6 +292,16 @@ body {
   color: var(--accent-danger);
 }
 
+.badge-info {
+  background-color: var(--accent-info-bg);
+  color: var(--accent-info);
+}
+
+.badge-danger-light {
+  background-color: #ffe4e6;
+  color: #b91c1c;
+}
+
 /* Forms & Inputs */
 .form-group {
   margin-bottom: 20px;

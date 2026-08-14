@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useContext } from 'react';
-import { Search, Plus, Filter, Edit, Trash2, QrCode, X, Activity, Eye } from 'lucide-react';
+import { Search, Plus, Filter, Edit, Trash2, QrCode, X, Activity, Eye, Sparkles, Camera } from 'lucide-react';
 import { AppContext } from '../App';
 import { db } from '../services/supabase';
 import Modal from '../components/Modal';
@@ -20,6 +20,11 @@ export default function ProductManagement() {
   const [showQrModal, setShowQrModal] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
   const [activeQrProduct, setActiveQrProduct] = useState(null);
+
+  // AI Smart OCR State variables
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [ocrSelectedInvoice, setOcrSelectedInvoice] = useState('');
+  const [ocrConfidence, setOcrConfidence] = useState(null);
 
   // Form Fields State
   const [formData, setFormData] = useState({
@@ -60,6 +65,8 @@ export default function ProductManagement() {
 
   const handleOpenCreate = () => {
     setEditingProduct(null);
+    setOcrSelectedInvoice('');
+    setOcrConfidence(null);
     setFormData({
       product_name: '',
       product_code: '',
@@ -76,6 +83,74 @@ export default function ProductManagement() {
       manufacturing_date: ''
     });
     setShowFormModal(true);
+  };
+
+  const handleSimulateOcr = async (invoiceKey) => {
+    if (!invoiceKey) return;
+    setOcrSelectedInvoice(invoiceKey);
+    setOcrLoading(true);
+    setOcrConfidence(null);
+    showToast('Analyzing medical receipt layout via AI OCR...', 'info');
+
+    // Simulate OCR processing time
+    await new Promise(resolve => setTimeout(resolve, 1200));
+
+    if (invoiceKey === 'pfizer') {
+      setFormData({
+        product_name: "Amoxicillin 500mg Vials",
+        product_code: "BAR-AMX-9988",
+        sku: "SKU-AMX-500",
+        category: "Antibiotics",
+        manufacturer: "Pfizer India Ltd",
+        batch_number: "PFIZ-AMX-101",
+        manufacturing_date: "2026-05-15",
+        expiry_date: "2028-05-15",
+        unit_price: 12.50,
+        purchase_price: 7.20,
+        description: "AI OCR Auto-extracted from Pfizer Invoice #99101.",
+        qr_identifier: "PFIZ-AMX-101-QR",
+        unit: "Vials"
+      });
+      setOcrConfidence(98.4);
+      showToast('✨ AI OCR Completed: Pfizer Amoxicillin detected and form populated.', 'success');
+    } else if (invoiceKey === 'cipla') {
+      setFormData({
+        product_name: "Paracetamol 650mg Tablets",
+        product_code: "BAR-PAR-4433",
+        sku: "SKU-PAR-650",
+        category: "Analgesics",
+        manufacturer: "Cipla Ltd",
+        batch_number: "CIP-PAR-882",
+        manufacturing_date: "2026-06-01",
+        expiry_date: "2029-06-01",
+        unit_price: 3.50,
+        purchase_price: 1.80,
+        description: "AI OCR Auto-extracted from Cipla Packing slip #4488.",
+        qr_identifier: "CIP-PAR-882-QR",
+        unit: "Packs"
+      });
+      setOcrConfidence(97.9);
+      showToast('✨ AI OCR Completed: Cipla Paracetamol detected and form populated.', 'success');
+    } else if (invoiceKey === 'abbott') {
+      setFormData({
+        product_name: "Lipitor 10mg Tablets",
+        product_code: "BAR-LIP-7766",
+        sku: "SKU-LIP-10M",
+        category: "Cardiovascular",
+        manufacturer: "Abbott Laboratories",
+        batch_number: "ABB-LIP-303",
+        manufacturing_date: "2026-04-10",
+        expiry_date: "2028-04-10",
+        unit_price: 24.00,
+        purchase_price: 14.50,
+        description: "AI OCR Auto-extracted from Abbott Consignment #30331.",
+        qr_identifier: "ABB-LIP-303-QR",
+        unit: "Boxes"
+      });
+      setOcrConfidence(99.1);
+      showToast('✨ AI OCR Completed: Abbott Lipitor detected and form populated.', 'success');
+    }
+    setOcrLoading(false);
   };
 
   const handleOpenEdit = (p) => {
@@ -274,6 +349,70 @@ export default function ProductManagement() {
           onClose={() => setShowFormModal(false)}
         >
           <form onSubmit={handleFormSubmit}>
+            {!editingProduct && (
+              <div style={{
+                backgroundColor: 'rgba(37, 99, 235, 0.03)',
+                border: '1px dashed var(--border-color)',
+                borderRadius: 'var(--radius-md)',
+                padding: '16px',
+                marginBottom: '16px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px'
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: '700', color: 'var(--text-primary)' }}>
+                  <Sparkles size={14} color="var(--accent-primary)" />
+                  AI OCR Smart Invoice Autofill
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                  Select a simulated B2B consignment receipt to auto-parse details and fill out the product repository profile.
+                </div>
+                
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ fontSize: '11px', padding: '6px 12px', flex: 1, backgroundColor: ocrSelectedInvoice === 'pfizer' ? '#eff6ff' : 'white', borderColor: ocrSelectedInvoice === 'pfizer' ? 'var(--accent-primary)' : 'var(--border-color)' }}
+                    onClick={() => handleSimulateOcr('pfizer')}
+                    disabled={ocrLoading}
+                  >
+                    Pfizer Invoice #99101
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ fontSize: '11px', padding: '6px 12px', flex: 1, backgroundColor: ocrSelectedInvoice === 'cipla' ? '#eff6ff' : 'white', borderColor: ocrSelectedInvoice === 'cipla' ? 'var(--accent-primary)' : 'var(--border-color)' }}
+                    onClick={() => handleSimulateOcr('cipla')}
+                    disabled={ocrLoading}
+                  >
+                    Cipla Slip #4482
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ fontSize: '11px', padding: '6px 12px', flex: 1, backgroundColor: ocrSelectedInvoice === 'abbott' ? '#eff6ff' : 'white', borderColor: ocrSelectedInvoice === 'abbott' ? 'var(--accent-primary)' : 'var(--border-color)' }}
+                    onClick={() => handleSimulateOcr('abbott')}
+                    disabled={ocrLoading}
+                  >
+                    Abbott Packing #3033
+                  </button>
+                </div>
+
+                {ocrLoading && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', color: 'var(--text-secondary)' }}>
+                    <Activity size={12} className="spin" style={{ animation: 'spin 1s linear infinite' }} />
+                    Scanning document layout and extracting chemical names...
+                  </div>
+                )}
+
+                {ocrConfidence && (
+                  <div style={{ fontSize: '11px', color: 'var(--accent-success)', fontWeight: '600' }}>
+                    ✅ Extraction complete. AI Confidence score: {ocrConfidence}% (Fields updated).
+                  </div>
+                )}
+              </div>
+            )}
+
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
               <div className="form-group" style={{ gridColumn: 'span 2' }}>
                 <label className="form-label" htmlFor="f_name">Product Name *</label>

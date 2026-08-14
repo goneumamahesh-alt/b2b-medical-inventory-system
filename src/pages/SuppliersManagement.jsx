@@ -43,13 +43,17 @@ export default function SuppliersManagement() {
   const fetchData = async () => {
     try {
       setLoading(true);
-      const supps = await db.getSuppliers();
-      const prods = await db.getProducts();
-      const pos = await db.getPurchaseOrders();
+      const [supps, prods, pos, whs] = await Promise.all([
+        db.getSuppliers(),
+        db.getProducts(),
+        db.getPurchaseOrders(),
+        db.getWarehouses()
+      ]);
 
       setSuppliers(supps);
       setProducts(prods);
       setPurchaseOrders(pos);
+      setWarehouses(whs);
 
       if (supps.length > 0 && !selectedSupplier) {
         setSelectedSupplier(supps[0]);
@@ -150,6 +154,12 @@ export default function SuppliersManagement() {
     setPoItems(updated);
   };
 
+  // Receive PO Modal states
+  const [showReceiveModal, setShowReceiveModal] = useState(false);
+  const [receivingPo, setReceivingPo] = useState(null);
+  const [receiveFormItems, setReceiveFormItems] = useState([]);
+  const [warehouses, setWarehouses] = useState([]);
+
   const handlePoSubmit = async (e) => {
     e.preventDefault();
     try {
@@ -163,11 +173,11 @@ export default function SuppliersManagement() {
       const poData = {
         supplier_id: selectedSupplier.id,
         notes: poNotes.trim(),
-        status: 'PENDING'
+        status: 'DRAFT'
       };
 
       await db.createPurchaseOrder(poData, validItems);
-      showToast('Purchase Order registered in Pending state.', 'success');
+      showToast('Purchase Order created in Draft state.', 'success');
       setShowPoModal(false);
       setPoNotes('');
       setPoItems([{ productId: '', quantityOrdered: '', unitPrice: '' }]);
@@ -177,14 +187,87 @@ export default function SuppliersManagement() {
     }
   };
 
-  const handleCompletePo = async (poId) => {
-    if (!window.confirm('Mark this purchase order as COMPLETED? This will automatically add stock to inventory.')) return;
+  const handleUpdatePoStatus = async (poId, newStatus) => {
     try {
-      await db.updatePurchaseOrderStatus(poId, 'COMPLETED');
-      showToast('Stock received. Inventory updated.', 'success');
+      await db.updatePurchaseOrderStatus(poId, newStatus);
+      showToast(`Purchase Order status updated to ${newStatus}.`, 'success');
       fetchData();
     } catch (err) {
-      showToast('Error completing PO: ' + err.message, 'danger');
+      showToast('Error updating PO: ' + err.message, 'danger');
+    }
+  };
+
+  const handleOpenReceive = (po) => {
+    setReceivingPo(po);
+    const initialItems = po.purchase_order_items.map(item => ({
+      itemId: item.id,
+      productId: item.product_id,
+      productName: item.products?.product_name || 'Product',
+      sku: item.products?.sku || '',
+      quantityOrdered: item.quantity_ordered,
+      quantityPreviouslyReceived: item.quantity_received || 0,
+      quantityReceived: '',
+      batchNumber: '',
+      manufacturingDate: '',
+      expiryDate: '',
+      warehouseId: warehouses[0]?.id || '',
+      purchasePrice: item.unit_price
+    }));
+    setReceiveFormItems(initialItems);
+    setShowReceiveModal(true);
+  };
+
+  const handleReceiveItemFieldChange = (index, field, value) => {
+    const updated = [...receiveFormItems];
+    updated[index][field] = value;
+    setReceiveFormItems(updated);
+  };
+
+  const handleReceiveSubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const activeReceipts = receiveFormItems.filter(item => parseInt(item.quantityReceived || 0) > 0);
+      if (activeReceipts.length === 0) {
+        showToast('Specify received quantity for at least one item.', 'danger');
+        return;
+      }
+
+      // Validation
+      for (const item of activeReceipts) {
+        if (!item.batchNumber.trim()) {
+          showToast(`Batch Number is required for item ${item.sku}.`, 'danger');
+          return;
+        }
+        if (!item.expiryDate) {
+          showToast(`Expiry Date is required for item ${item.sku}.`, 'danger');
+          return;
+        }
+        const remainingToReceive = item.quantityOrdered - item.quantityPreviouslyReceived;
+        if (parseInt(item.quantityReceived) > remainingToReceive) {
+          showToast(`Received quantity for ${item.sku} exceeds remaining balance. Max allowed: ${remainingToReceive}`, 'danger');
+          return;
+        }
+      }
+
+      // Call database operations
+      for (const item of activeReceipts) {
+        await db.receivePOItem(receivingPo.id, item.itemId, {
+          productId: item.productId,
+          batchNumber: item.batchNumber.trim().toUpperCase(),
+          manufacturingDate: item.manufacturingDate || null,
+          expiryDate: item.expiryDate,
+          warehouseId: item.warehouseId || null,
+          purchasePrice: item.purchasePrice,
+          quantityReceived: parseInt(item.quantityReceived),
+          notes: `PO Receipt ${receivingPo.id.slice(0, 8)}`
+        });
+      }
+
+      showToast('Items received. Stock batches checked in.', 'success');
+      setShowReceiveModal(false);
+      fetchData();
+    } catch (err) {
+      showToast('Receipt submission failed: ' + err.message, 'danger');
     }
   };
 
@@ -345,7 +428,12 @@ export default function SuppliersManagement() {
                             <td style={{ fontFamily: 'monospace', fontSize: '12px', fontWeight: '500' }}>{po.id.slice(0, 8)}...</td>
                             <td style={{ fontSize: '12px' }}>{new Date(po.order_date).toLocaleDateString()}</td>
                             <td>
-                              <span className={`badge badge-${po.status === 'COMPLETED' ? 'success' : po.status === 'PENDING' ? 'warning' : 'danger'}`}>
+                              <span className={
+                                po.status === 'RECEIVED' ? 'badge badge-success' :
+                                po.status === 'ORDERED' || po.status === 'PARTIALLY_RECEIVED' ? 'badge badge-warning' :
+                                po.status === 'CANCELLED' ? 'badge badge-danger' :
+                                po.status === 'SUBMITTED' || po.status === 'APPROVED' ? 'badge badge-info' : 'badge'
+                              } style={{ border: po.status === 'DRAFT' ? '1px solid var(--border-color)' : 'none' }}>
                                 {po.status}
                               </span>
                             </td>
@@ -353,38 +441,93 @@ export default function SuppliersManagement() {
                               <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
                                 <strong>{itemsCount} line items</strong>
                                 <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                                  {po.purchase_order_items?.map(it => `${it.products?.sku} (x${it.quantity_ordered})`).join(', ').slice(0, 35)}...
+                                  {po.purchase_order_items?.map(it => `${it.products?.sku} (${it.quantity_received || 0}/${it.quantity_ordered})`).join(', ').slice(0, 45)}...
                                 </span>
                               </div>
                             </td>
                             <td style={{ fontWeight: '600' }}>${totalVal.toFixed(2)}</td>
                             <td style={{ textAlign: 'right' }}>
-                              {po.status === 'PENDING' && (
-                                <div style={{ display: 'inline-flex', gap: '8px' }}>
-                                  <button
-                                    className="btn btn-primary"
-                                    onClick={() => handleCompletePo(po.id)}
-                                    style={{ padding: '4px 10px', fontSize: '11px', backgroundColor: 'var(--accent-success)', border: 'none' }}
-                                  >
-                                    <CheckCircle size={12} style={{ marginRight: '4px' }} />
-                                    Receive Stock
-                                  </button>
-                                  <button
-                                    className="btn btn-danger"
-                                    onClick={() => handleCancelPo(po.id)}
-                                    style={{ padding: '4px 10px', fontSize: '11px' }}
-                                  >
-                                    <XCircle size={12} style={{ marginRight: '4px' }} />
-                                    Cancel
-                                  </button>
-                                </div>
-                              )}
-                              {po.status === 'COMPLETED' && (
-                                <span style={{ fontSize: '11px', color: 'var(--accent-success)', fontWeight: '600' }}>Received</span>
-                              )}
-                              {po.status === 'CANCELLED' && (
-                                <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Cancelled</span>
-                              )}
+                              <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
+                                {po.status === 'DRAFT' && (
+                                  <>
+                                    <button
+                                      className="btn btn-primary"
+                                      onClick={() => handleUpdatePoStatus(po.id, 'SUBMITTED')}
+                                      style={{ padding: '4px 8px', fontSize: '11px', backgroundColor: 'var(--accent-info)', border: 'none' }}
+                                    >
+                                      Submit
+                                    </button>
+                                    <button
+                                      className="btn btn-danger"
+                                      onClick={() => handleCancelPo(po.id)}
+                                      style={{ padding: '4px 8px', fontSize: '11px' }}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                )}
+                                {po.status === 'SUBMITTED' && (
+                                  <>
+                                    <button
+                                      className="btn btn-primary"
+                                      onClick={() => handleUpdatePoStatus(po.id, 'APPROVED')}
+                                      style={{ padding: '4px 8px', fontSize: '11px', backgroundColor: 'var(--accent-info)', border: 'none' }}
+                                    >
+                                      Approve
+                                    </button>
+                                    <button
+                                      className="btn btn-danger"
+                                      onClick={() => handleCancelPo(po.id)}
+                                      style={{ padding: '4px 8px', fontSize: '11px' }}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                )}
+                                {po.status === 'APPROVED' && (
+                                  <>
+                                    <button
+                                      className="btn btn-primary"
+                                      onClick={() => handleUpdatePoStatus(po.id, 'ORDERED')}
+                                      style={{ padding: '4px 8px', fontSize: '11px', backgroundColor: 'var(--accent-warning)', border: 'none' }}
+                                    >
+                                      Mark Ordered
+                                    </button>
+                                    <button
+                                      className="btn btn-danger"
+                                      onClick={() => handleCancelPo(po.id)}
+                                      style={{ padding: '4px 8px', fontSize: '11px' }}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                )}
+                                {(po.status === 'ORDERED' || po.status === 'PARTIALLY_RECEIVED') && (
+                                  <>
+                                    <button
+                                      className="btn btn-primary"
+                                      onClick={() => handleOpenReceive(po)}
+                                      style={{ padding: '4px 8px', fontSize: '11px', backgroundColor: 'var(--accent-success)', border: 'none' }}
+                                    >
+                                      <CheckCircle size={11} style={{ marginRight: '3px' }} />
+                                      Receive Items
+                                    </button>
+                                    <button
+                                      className="btn btn-danger"
+                                      onClick={() => handleCancelPo(po.id)}
+                                      style={{ padding: '4px 8px', fontSize: '11px' }}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                )}
+                                {po.status === 'RECEIVED' && (
+                                  <span style={{ fontSize: '11px', color: 'var(--accent-success)', fontWeight: '600' }}>Fully Received</span>
+                                )}
+                                {po.status === 'CANCELLED' && (
+                                  <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Cancelled</span>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -569,6 +712,115 @@ export default function SuppliersManagement() {
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '16px' }}>
               <button type="button" className="btn" onClick={() => setShowPoModal(false)}>Cancel</button>
               <button type="submit" className="btn btn-primary">Generate Purchase Order</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Receive Purchase Order Items Modal */}
+      {showReceiveModal && receivingPo && (
+        <Modal
+          title={`Receive Items: PO #${receivingPo.id.slice(0, 8)}`}
+          onClose={() => setShowReceiveModal(false)}
+          maxWidth="750px"
+        >
+          <form onSubmit={handleReceiveSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div style={{ maxHeight: '350px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px', paddingRight: '4px' }}>
+              {receiveFormItems.map((item, index) => {
+                const remaining = item.quantityOrdered - item.quantityPreviouslyReceived;
+                return (
+                  <div key={item.itemId} style={{
+                    border: '1px solid var(--border-color)',
+                    borderRadius: 'var(--radius-sm)',
+                    padding: '12px',
+                    backgroundColor: 'var(--bg-secondary)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px'
+                  }}>
+                    {/* Item header */}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontWeight: '700', color: 'var(--text-primary)' }}>
+                        {item.productName} ({item.sku})
+                      </span>
+                      <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                        Ordered: <strong>{item.quantityOrdered}</strong> | Received: <strong>{item.quantityPreviouslyReceived}</strong> | Remaining: <strong style={{ color: 'var(--accent-warning)' }}>{remaining}</strong>
+                      </span>
+                    </div>
+
+                    {/* Receipt inputs */}
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label className="form-label" style={{ fontSize: '11px' }}>Qty Receiving</label>
+                        <input
+                          type="number"
+                          className="form-input"
+                          placeholder={`Max ${remaining}`}
+                          value={item.quantityReceived}
+                          onChange={(e) => handleReceiveItemFieldChange(index, 'quantityReceived', e.target.value)}
+                          min="0"
+                          max={remaining}
+                        />
+                      </div>
+                      
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label className="form-label" style={{ fontSize: '11px' }}>Batch Number</label>
+                        <input
+                          type="text"
+                          className="form-input"
+                          placeholder="Batch e.g. B123"
+                          value={item.batchNumber}
+                          onChange={(e) => handleReceiveItemFieldChange(index, 'batchNumber', e.target.value)}
+                          required={parseInt(item.quantityReceived || 0) > 0}
+                        />
+                      </div>
+
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label className="form-label" style={{ fontSize: '11px' }}>Warehouse</label>
+                        <select
+                          className="form-input"
+                          value={item.warehouseId}
+                          onChange={(e) => handleReceiveItemFieldChange(index, 'warehouseId', e.target.value)}
+                          required={parseInt(item.quantityReceived || 0) > 0}
+                        >
+                          {warehouses.map(wh => (
+                            <option key={wh.id} value={wh.id}>{wh.warehouse_name}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label className="form-label" style={{ fontSize: '11px' }}>Mfg Date (Optional)</label>
+                        <input
+                          type="date"
+                          className="form-input"
+                          value={item.manufacturingDate}
+                          onChange={(e) => handleReceiveItemFieldChange(index, 'manufacturingDate', e.target.value)}
+                        />
+                      </div>
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label className="form-label" style={{ fontSize: '11px' }}>Expiry Date</label>
+                        <input
+                          type="date"
+                          className="form-input"
+                          value={item.expiryDate}
+                          onChange={(e) => handleReceiveItemFieldChange(index, 'expiryDate', e.target.value)}
+                          required={parseInt(item.quantityReceived || 0) > 0}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '16px' }}>
+              <button type="button" className="btn" onClick={() => setShowReceiveModal(false)}>Cancel</button>
+              <button type="submit" className="btn btn-primary" style={{ backgroundColor: 'var(--accent-success)', border: 'none' }}>
+                Confirm Receipt
+              </button>
             </div>
           </form>
         </Modal>

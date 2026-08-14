@@ -1,8 +1,33 @@
-import React, { useState, useEffect, useContext } from 'react';
-import { Search, RefreshCw, FileText, Download, ArrowUpRight, ArrowDownLeft, Activity } from 'lucide-react';
+import React, { useState, useEffect, useContext, useRef } from 'react';
+import { Search, RefreshCw, FileText, Download, ArrowUpRight, ArrowDownLeft, Activity, MapPin } from 'lucide-react';
 import { AppContext } from '../App';
 import { db } from '../services/supabase';
 import { jsPDF } from 'jspdf';
+import Modal from '../components/Modal';
+
+// Helper to load Leaflet asynchronously
+const loadLeafletAssets = () => {
+  return new Promise((resolve) => {
+    if (window.L) {
+      resolve(window.L);
+      return;
+    }
+
+    // Load CSS
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+    document.head.appendChild(link);
+
+    // Load Script
+    const script = document.createElement('script');
+    script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+    script.onload = () => {
+      resolve(window.L);
+    };
+    document.body.appendChild(script);
+  });
+};
 
 export default function TransactionHistory() {
   const { showToast } = useContext(AppContext);
@@ -13,8 +38,59 @@ export default function TransactionHistory() {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('ALL');
 
+  // Geolocation Map modal
+  const [mapModalTx, setMapModalTx] = useState(null);
+  const historyMapInstanceRef = useRef(null);
+
+  const cleanupHistoryMiniMap = () => {
+    if (historyMapInstanceRef.current) {
+      historyMapInstanceRef.current.remove();
+      historyMapInstanceRef.current = null;
+    }
+  };
+
+  const handleShowMapModal = async (tx) => {
+    setMapModalTx(tx);
+    try {
+      const L = await loadLeafletAssets();
+      setTimeout(() => {
+        const container = document.getElementById('history-map-container');
+        if (!container) return;
+
+        const map = L.map(container, {
+          zoomControl: true,
+          attributionControl: false
+        }).setView([parseFloat(tx.latitude), parseFloat(tx.longitude)], 14);
+
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+        const defaultIcon = L.icon({
+          iconUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png',
+          iconRetinaUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
+          shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
+          iconSize: [25, 41],
+          iconAnchor: [12, 41]
+        });
+
+        L.marker([parseFloat(tx.latitude), parseFloat(tx.longitude)], { icon: defaultIcon })
+          .addTo(map)
+          .bindPopup(`📍 Transaction Location (Accuracy: ${Math.round(tx.location_accuracy || 0)}m)`)
+          .openPopup();
+
+        historyMapInstanceRef.current = map;
+      }, 200);
+    } catch (err) {
+      console.error('Failed to load Leaflet for history popup:', err);
+    }
+  };
+
   useEffect(() => {
     fetchTransactions();
+    return () => {
+      if (historyMapInstanceRef.current) {
+        historyMapInstanceRef.current.remove();
+      }
+    };
   }, []);
 
   const fetchTransactions = async () => {
@@ -212,15 +288,17 @@ export default function TransactionHistory() {
                 <th>Date / Time</th>
                 <th>Product Description</th>
                 <th>SKU</th>
+                <th>Warehouse</th>
                 <th>Operation</th>
                 <th>Quantity</th>
+                <th>Location</th>
                 <th>Operator Notes</th>
               </tr>
             </thead>
             <tbody>
               {filteredTx.length === 0 ? (
                 <tr>
-                  <td colSpan="6" style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '32px' }}>
+                  <td colSpan="8" style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '32px' }}>
                     No stock movements match filter settings.
                   </td>
                 </tr>
@@ -240,6 +318,9 @@ export default function TransactionHistory() {
                       {tx.products?.product_name || 'Deleted Product'}
                     </td>
                     <td style={{ fontFamily: 'monospace' }}>{tx.products?.sku || '--'}</td>
+                    <td style={{ fontSize: '13px' }}>
+                      {tx.warehouses?.warehouse_name || '--'}
+                    </td>
                     <td>
                       <span className={`badge ${tx.transaction_type === 'STOCK IN' ? 'badge-success' : 'badge-danger'}`} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                         {tx.transaction_type === 'STOCK IN' ? <ArrowUpRight size={10} /> : <ArrowDownLeft size={10} />}
@@ -248,6 +329,30 @@ export default function TransactionHistory() {
                     </td>
                     <td style={{ fontWeight: '700', fontSize: '15px' }}>
                       {tx.transaction_type === 'STOCK IN' ? '+' : '-'}{tx.quantity}
+                    </td>
+                    <td>
+                      {tx.latitude && tx.longitude ? (
+                        <button
+                          className="btn-link"
+                          onClick={() => handleShowMapModal(tx)}
+                          style={{
+                            border: 'none',
+                            background: 'none',
+                            cursor: 'pointer',
+                            color: 'var(--accent-primary)',
+                            fontWeight: '600',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            padding: 0
+                          }}
+                        >
+                          <MapPin size={12} />
+                          <span>Show Map</span>
+                        </button>
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)', fontSize: '11px' }}>Location not captured</span>
+                      )}
                     </td>
                     <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
                       {tx.notes || '--'}
@@ -258,6 +363,29 @@ export default function TransactionHistory() {
             </tbody>
           </table>
         </div>
+      )}
+
+      {/* Geolocation Map Modal Popup */}
+      {mapModalTx && (
+        <Modal title="Transaction Geolocation" onClose={() => { setMapModalTx(null); cleanupHistoryMiniMap(); }}>
+          <div style={{ padding: '4px' }}>
+            <div style={{ marginBottom: '14px', fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.4' }}>
+              <div><strong>Product:</strong> {mapModalTx.products?.product_name} ({mapModalTx.products?.sku})</div>
+              <div><strong>Action:</strong> {mapModalTx.transaction_type} of {mapModalTx.quantity} units</div>
+              <div><strong>Warehouse Point:</strong> {mapModalTx.warehouses?.warehouse_name || 'N/A'}</div>
+              <div><strong>Recorded At:</strong> {new Date(mapModalTx.timestamp).toLocaleString()}</div>
+              {mapModalTx.location_accuracy && (
+                <div><strong>GPS Accuracy:</strong> {Math.round(mapModalTx.location_accuracy)} meters</div>
+              )}
+            </div>
+            
+            {/* OSM Map Container */}
+            <div 
+              id="history-map-container" 
+              style={{ height: '300px', width: '100%', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)', position: 'relative', overflow: 'hidden' }}
+            ></div>
+          </div>
+        </Modal>
       )}
 
     </div>

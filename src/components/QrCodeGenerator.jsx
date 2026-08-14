@@ -2,18 +2,36 @@ import React, { useState, useEffect, useContext } from 'react';
 import { Download, Printer, FileText, RefreshCw, AlertCircle } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
+import { Html5Qrcode } from 'html5-qrcode';
 import { AppContext } from '../App';
 
-export default function QrCodeGenerator({ id, name, sku, batchNumber, expiryDate }) {
+export default function QrCodeGenerator({ id, name, sku, batchNumber, expiryDate, batchId }) {
   const { showToast } = useContext(AppContext);
   const [pngUrl, setPngUrl] = useState('');
   const [svgString, setSvgString] = useState('');
   const [svgUrl, setSvgUrl] = useState('');
   const [error, setError] = useState(null);
   const [generating, setGenerating] = useState(true);
+  const [verifyStatus, setVerifyStatus] = useState('pending'); // 'pending', 'verified', 'failed'
 
-  // Construct the payload JSON string
-  const qrPayload = JSON.stringify({ id, name, sku });
+  // Construct the standardized B2B QR format payload
+  const payloadObj = {
+    type: batchNumber ? 'meditrack_batch' : 'meditrack_product',
+    version: 1,
+    product_id: id
+  };
+  
+  if (batchNumber) {
+    payloadObj.batch_number = batchNumber;
+    if (expiryDate) {
+      payloadObj.expiry_date = expiryDate;
+    }
+    if (batchId) {
+      payloadObj.batch_id = batchId;
+    }
+  }
+  
+  const qrPayload = JSON.stringify(payloadObj);
 
   useEffect(() => {
     generateLocalQrs();
@@ -23,12 +41,43 @@ export default function QrCodeGenerator({ id, name, sku, batchNumber, expiryDate
         URL.revokeObjectURL(svgUrl);
       }
     };
-  }, [id, sku]);
+  }, [id, sku, batchNumber, batchId]);
+
+  const testDecode = async (pngData) => {
+    try {
+      // Check for hidden container
+      let dummy = document.getElementById('dummy-scanner-container');
+      if (!dummy) {
+        dummy = document.createElement('div');
+        dummy.id = 'dummy-scanner-container';
+        dummy.style.display = 'none';
+        document.body.appendChild(dummy);
+      }
+
+      const scanner = new Html5Qrcode('dummy-scanner-container');
+      const response = await fetch(pngData);
+      const blob = await response.blob();
+      const file = new File([blob], 'qr.png', { type: 'image/png' });
+      
+      const decodedText = await scanner.scanFile(file, false);
+      const parsed = JSON.parse(decodedText);
+      
+      if (parsed.product_id !== id) {
+        throw new Error('Verification text mismatch.');
+      }
+      setVerifyStatus('verified');
+    } catch (err) {
+      console.error('Self-test decodability failure:', err);
+      setVerifyStatus('failed');
+      showToast('Offline verification failed: QR label is corrupted.', 'danger');
+    }
+  };
 
   const generateLocalQrs = async () => {
     try {
       setGenerating(true);
       setError(null);
+      setVerifyStatus('pending');
 
       // 1. Generate High-Resolution PNG Data URL (1200px width for 300+ DPI print layout crispness)
       const pngData = await QRCode.toDataURL(qrPayload, {
@@ -50,6 +99,9 @@ export default function QrCodeGenerator({ id, name, sku, batchNumber, expiryDate
       const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
       const blobUrl = URL.createObjectURL(blob);
       setSvgUrl(blobUrl);
+
+      // Test scannability asynchronously
+      await testDecode(pngData);
 
     } catch (err) {
       console.error('Offline QR compiling failed:', err);
@@ -422,16 +474,30 @@ export default function QrCodeGenerator({ id, name, sku, batchNumber, expiryDate
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
-        width: '180px'
+        width: '210px',
+        textAlign: 'center'
       }}>
         <img 
           src={pngUrl} 
           alt={`Local QR preview for ${name}`}
-          style={{ width: '150px', height: '150px', display: 'block' }}
+          style={{ width: '170px', height: '170px', display: 'block' }}
         />
-        <span style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '8px', fontWeight: '500' }}>
-          SCANNABLE PREVIEW
-        </span>
+        <div style={{ margin: '10px 0 4px 0', fontSize: '13px', fontWeight: '700', color: 'var(--text-primary)', wordBreak: 'break-word', maxWidth: '180px' }}>
+          {name}
+        </div>
+        <div style={{ fontSize: '11px', fontFamily: 'monospace', color: 'var(--text-secondary)', marginBottom: '8px' }}>
+          SKU: {sku}
+        </div>
+        <div style={{
+          fontSize: '10px',
+          fontWeight: '700',
+          padding: '4px 8px',
+          borderRadius: '4px',
+          backgroundColor: verifyStatus === 'verified' ? 'var(--accent-success-bg)' : verifyStatus === 'failed' ? 'var(--accent-danger-bg)' : '#f3f4f6',
+          color: verifyStatus === 'verified' ? 'var(--accent-success)' : verifyStatus === 'failed' ? 'var(--accent-danger)' : '#6b7280'
+        }}>
+          {verifyStatus === 'verified' ? '✓ Scannability Verified' : verifyStatus === 'failed' ? '✗ Scannability Failed' : 'Verifying Scannability...'}
+        </div>
       </div>
 
       {/* Operation Buttons Grid */}
